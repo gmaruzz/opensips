@@ -94,34 +94,24 @@ static struct os_script_routes *swap_bk = NULL;
    (the installed script is already exactly that text) */
 static unsigned long long my_parsed_gen = 0;
 
-/* per process: the pre-fork startup routes holder; it is the very first
-   pkg allocation of the process, so its fragment is the pool's first one
-   (pf==NULL) and fm_free()'s sanity check rightfully aborts when freeing
-   it -- the startup holder must never be pkg_free()'d on the reload path */
-static struct os_script_routes *startup_sr = NULL;
-
-/* OT (#601, ot19): every script tree parsed by a reload is built inside a
-   pkg "generation" (see mem/mem.h pkg_gen_*): the holder, the parse and the
-   fixups allocate with that stamp, and the whole tree is later dropped by a
-   single pool sweep, whatever shape the tree has. The startup tree has
-   generation 0 (never swept, immortal as before) */
+/* every script tree parsed by a reload is built inside a
+   pkg "generation" (see mem/mem.h pkg_gen_*): the allocations the parser
+   and the route fixer mark for the tree take that stamp, and once the tree
+   is dropped the regular free runs first and a pool sweep then frees the
+   marked fragments the regular free does not know about. The startup tree
+   has generation 0 (never swept) */
 static unsigned long sroutes_gen = 0;  /* generation of the running sroutes */
 static unsigned long prev_gen = 0;     /* generation of prev_sr */
 static unsigned long parsed_gen = 0;   /* generation of parsed_sr */
 
-/* drop a script tree: the startup one the stock (shallow) way, a reloaded
-   one by sweeping its generation */
+/* drop a script tree: the regular (shallow) free, then, for a reloaded
+   one, the sweep of what was marked in its generation (the holder too) */
 static void dispose_script(struct os_script_routes *sr, unsigned long gen)
 {
 	if (sr==NULL)
 		return;
-	if (gen==0) {
-		free_route_lists(sr);
-		if (sr!=startup_sr)
-			pkg_free(sr);
-	} else {
-		pkg_gen_sweep(gen);
-	}
+	free_route_lists(sr);
+	pkg_gen_sweep(gen);
 }
 
 
@@ -393,9 +383,6 @@ static void routes_switch_per_proc(int sender, void *param)
 		return;
 	}
 
-	if (startup_sr==NULL)
-		startup_sr = sroutes;
-
 	/* handle the async fd - mark them and see if we have any; if yes, 
 	 * then we need to keep the previous cfg until all the async are done */
 	reactor_set_app_flag( F_SCRIPT_ASYNC, REACTOR_RELOAD_TAINTED_FLAG);
@@ -596,7 +583,7 @@ int reload_routing_script(void)
 
 	/* we do not need the cfg, so free it and restore previous set of routes */
 	sroutes = sr_bk;
-	pkg_gen_sweep(gen);
+	dispose_script(sr, gen);
 	sr = NULL;
 	gen = 0;
 
@@ -668,8 +655,10 @@ error:
 	/* do cleanup */
 	if (curr_wdir) free(curr_wdir);
 	pkg_gen_end();
-	if (sr)
+	if (sr) {
 		sroutes = sr_bk;
+		free_route_lists(sr);
+	}
 	if (gen)
 		pkg_gen_sweep(gen);
 	if (cfg_buf.s)
