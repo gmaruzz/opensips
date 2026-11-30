@@ -327,6 +327,7 @@ int w_topology_hiding(struct sip_msg *req, str *flags_s, struct th_params *param
 
 int w_topology_hiding_match(struct sip_msg *req, void *seq_match_mode_val)
 {
+	struct dlg_cell *dlg;
 	int mm;
 
 	/* copy-paste from w_match_dialog() */
@@ -335,23 +336,20 @@ int w_topology_hiding_match(struct sip_msg *req, void *seq_match_mode_val)
 	else
 		mm = (int)(long)seq_match_mode_val;
 
-	/* OT ot23 2026-10-30 (telcocloud opensips_no_dialog_replication): a call hidden with
-	 * flag 'N' carries its routing in the Contact (thinfo param) -- decode that FIRST, on any
-	 * proxy, then still bind the LOCAL dialog if this proxy has one (profiles, stats,
-	 * $dlg_val); the dialog match result does not decide. A request without the param gets
-	 * -1 from topology_hiding_match() with no side effect and goes on as stock, except that
-	 * the decode is not tried a second time. */
-	if (topology_hiding_match(req) > 0) {
-		if (dlg_api.match_dialog)
-			dlg_api.match_dialog(req, mm);
-		return 1;
-	}
-
 	if (!dlg_api.match_dialog || dlg_api.match_dialog(req, mm) < 0)
-		return -1;
-	else
-		/* we went to the dlg module, which triggered us back, all good */
-		return 1;
+		return topology_hiding_match(req);
+
+	/* OT ot31 2026-11-30 (telcocloud, = the upstream port branch topology_hiding_no_dlg_flag):
+	 * the dialog first, as stock; a dialog hidden with flag 'N' (TOPOH_NO_DLG_SAVE, ot24) does
+	 * not carry the hiding: its routing travels in the Contact, decode it as without a dialog
+	 * and return what the decode returns; the dialog stays bound (profiles, stats, $dlg_val).
+	 * Replaces ot23's decode-first order, which on master logs a spurious ERROR. */
+	dlg = dlg_api.get_dlg();
+	if (dlg && dlg_api.is_mod_flag_set(dlg, TOPOH_NO_DLG_SAVE))
+		return topology_hiding_match(req);
+
+	/* we went to the dlg module, which triggered us back, all good */
+	return 1;
 }
 
 static char *callid_buf=NULL;
