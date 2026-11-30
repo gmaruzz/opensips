@@ -188,9 +188,18 @@ error:
 	return NULL;
 }
 
-/* marks a contact that reached usrloc with no publish from this node
- * (start-up load, cluster full sync or replication): pua holds no record of
- * it, so the first update/expiry publish may legitimately find nothing */
+/*
+ * Remember that this node skipped publishing a contact INSERT or UPDATE.
+ * For example, cluster sync can restore a contact after restart without
+ * running pua_set_publish(). A later local REGISTER refresh then updates
+ * an existing contact even though PUA may have no publication for it.
+ *
+ * Keep the marker in the contact's KV storage so it survives the callback
+ * that skipped the publish. Its value describes what that callback did.
+ * PUA still looks up the publication when asked to refresh or withdraw it.
+ * SQL startup preload inserts contacts directly in memory and bypasses
+ * this callback, so preload alone does not set a new marker.
+ */
 static str ul_nopub_key = str_init("pua_usrloc_nopub");
 
 static inline int ul_nopub_get(ucontact_t *c)
@@ -227,8 +236,8 @@ void ul_contact_publish(void *binding, ul_cb_type type, ul_cb_extra *_)
 	int error, nopub;
 
 	if (!(type & UL_CONTACT_EXPIRE) && ctx_pul_get()==0) {
-		/* inserted or updated with no publish from this node (a cluster
-		 * update also replaces the contact's kv storage, dropping the mark) */
+		/* Mark updates too: an incoming replicated update can replace
+		 * the contact's KV storage before this callback runs. */
 		if (type & (UL_CONTACT_INSERT|UL_CONTACT_UPDATE))
 			ul_nopub_set(c, 1);
 		return;
@@ -297,6 +306,9 @@ void ul_contact_publish(void *binding, ul_cb_type type, ul_cb_extra *_)
 	else
 		publ.flag= UPDATE_TYPE;
 
+	/* A marked contact can legitimately have nothing to refresh or
+	 * withdraw. For a bodyless refresh, ask PUA to log the missing body
+	 * at DBG. For a withdrawal, handle ERR_PUBLISH_NO_RECORD below. */
 	nopub = !(type & UL_CONTACT_INSERT) && ul_nopub_get(c);
 	if (nopub)
 		publ.flag |= PUBL_SILENT_ERR;
@@ -311,12 +323,15 @@ void ul_contact_publish(void *binding, ul_cb_type type, ul_cb_extra *_)
 		if((type & UL_CONTACT_UPDATE) && (error== ERR_PUBLISH_NO_BODY))
 		{
 			LM_DBG("Usrloc Publish for update failed - try Insert\n");
-			publ.body= build_pidf(c);
+			body = publ.body = build_pidf(c);
 			if(publ.body == NULL || publ.body->s == NULL)
 			{
 				LM_ERR("failed to generate publish body\n");
 				goto error;
 			}
+			/* Retry as an initial PUBLISH with PIDF and normal logging.
+			 * Clear the marker once PUA accepts the request, as for a
+			 * successful refresh. The SIP reply arrives asynchronously. */
 			publ.flag= INSERT_TYPE;
 
 			if(pua_send_publish(&publ)< 0)

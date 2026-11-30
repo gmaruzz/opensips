@@ -166,7 +166,7 @@ static const cmd_export_t cmds[]={
 		{CMD_PARAM_STR|CMD_PARAM_OPT|CMD_PARAM_FIX_NULL,
 			 fixup_mc_compact_flags, 0},
 		{0, 0, 0}},
-		REQUEST_ROUTE|ONREPLY_ROUTE|LOCAL_ROUTE|FAILURE_ROUTE},
+		REQUEST_ROUTE|BRANCH_ROUTE|ONREPLY_ROUTE|LOCAL_ROUTE|FAILURE_ROUTE},
 	{"mc_compress",	  (cmd_function)mc_compress, {
 		{CMD_PARAM_INT|CMD_PARAM_OPT, 0, 0},
 		{CMD_PARAM_STR, fixup_compression_flags,
@@ -174,7 +174,7 @@ static const cmd_export_t cmds[]={
 		{CMD_PARAM_STR|CMD_PARAM_OPT,
 			fixup_whitelist_compress, fixup_whitelist_free},
 		{0, 0, 0}},
-		REQUEST_ROUTE|ONREPLY_ROUTE|LOCAL_ROUTE|FAILURE_ROUTE},
+		REQUEST_ROUTE|BRANCH_ROUTE|ONREPLY_ROUTE|LOCAL_ROUTE|FAILURE_ROUTE},
 	{"mc_decompress",	(cmd_function)mc_decompress, {
 		{0, 0, 0}},
 		REQUEST_ROUTE|LOCAL_ROUTE|FAILURE_ROUTE},
@@ -566,8 +566,9 @@ static int append_hf2lst(struct hdr_field** lst, struct hdr_field* hf,
 		/* OTHER hdr type */
 		while (temp) {
 			/* Header already exists */
-			if (!strncasecmp(temp->name.s, hf->name.s,
-							temp->name.len)) {
+			if (temp->name.len == hf->name.len &&
+					!strncasecmp(temp->name.s, hf->name.s,
+						hf->name.len)) {
 				while (temp->sibling)
 					temp = temp->sibling;
 
@@ -1075,6 +1076,10 @@ static int mc_compress(struct sip_msg* msg, int *algo_p, int *flags_p,
 		}
 		wh_list->hdr_mask[HDR_CONTENTLENGTH_T/MC_BYTE_SIZE] |=
 					1 << (HDR_CONTENTLENGTH_T%MC_BYTE_SIZE);
+	} else if (wh_list) {
+		/* Keep Content-Length alongside the uncompressed body. */
+		wh_list->hdr_mask[HDR_CONTENTLENGTH_T/MC_BYTE_SIZE] &=
+					~(1 << (HDR_CONTENTLENGTH_T%MC_BYTE_SIZE));
 	}
 
 	args=pkg_malloc(sizeof(struct mc_comp_args));
